@@ -65,7 +65,7 @@ def completar(item):
         meta = trafilatura.extract_metadata(r.text)
         if meta:
             item["autor"] = item.get("autor") or meta.author or ""
-            item["imagem"] = item.get("imagem") or meta.image or ""
+            item["imagem"] = meta.image or item.get("imagem") or ""  # a da pagina e maior
         if texto:
             item["texto"] = texto
     except Exception as e:
@@ -147,7 +147,7 @@ VOLTAR = '<p style="text-align: right; font-size: 0.7em"><a href="#capa">↑ cap
 def img(url):
     if not url or not url.startswith("https://"):
         return ""
-    return f'<p style="text-align: center"><img src="{html.escape(url)}" style="max-width: 90%"/></p>'
+    return f'<p style="text-align: center"><img src="{html.escape(url)}" style="width: 80%; height: auto"/></p>'
 
 
 def credito(meta):
