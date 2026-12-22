@@ -1,0 +1,30 @@
+name: Jornal diario
+on:
+  schedule:
+    - cron: "17 3 * * *"   # horario UTC: 04:17 na Suecia no inverno, 05:17 no verao
+  workflow_dispatch:        # botao para rodar na hora
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  gerar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publicar.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python jornal.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: publicar
+        uses: actions/deploy-pages@v4
