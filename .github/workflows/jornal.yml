@@ -1,7 +1,7 @@
 name: Jornal diario
 on:
   schedule:
-    - cron: "17 3 * * *"   # horario UTC: 04:17 na Suecia no inverno, 05:17 no verao
+    - cron: "17 23 * * *"   # horario UTC: 00:17 na Suecia no inverno, 01:17 no verao
   workflow_dispatch:        # botao para rodar na hora
 permissions:
   contents: read
