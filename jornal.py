@@ -8,8 +8,7 @@ import feedparser, requests, trafilatura
 
 # secao: (quantidade de noticias, [feeds]). Edite a vontade.
 SECOES = {
-    "Suécia": (3, ["https://www.svt.se/nyheter/rss.xml",
-                   "https://api.sr.se/api/rss/program/83?format=145"]),
+    "Suécia": (3, ["https://www.svt.se/nyheter/rss.xml"]),
     "Brasil": (3, ["https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml",
                    "https://feeds.bbci.co.uk/portuguese/rss.xml"]),
     "Mundo": (3, ["https://feeds.bbci.co.uk/news/world/rss.xml",
@@ -17,7 +16,6 @@ SECOES = {
     "Tecnologia e automação": (2, ["https://www.theregister.com/headlines.atom"]),
     "Ciências": (2, ["https://www.sciencedaily.com/rss/top/science.xml"]),
     "Esporte": (3, ["https://feeds.bbci.co.uk/sport/football/rss.xml",
-                    "https://feeds.bbci.co.uk/sport/olympics/rss.xml",
                     "https://www.svt.se/sport/rss.xml"]),
 }
 # quantidade por secao no resumo de sabado
@@ -51,6 +49,7 @@ def coletar(url, desde, ate, maximo=6):
             imagem = next((m.get("url") or m.get("href") for m in midia
                            if m.get("url") or m.get("href")), "")
             itens.append({"titulo": e.get("title", ""), "url": e.link, "veiculo": veiculo,
+                          "publicado": f"{quando.astimezone(TZ):%d/%m/%Y às %H:%M}",
                           "autor": e.get("author", ""), "imagem": imagem,
                           "texto": trafilatura.extract(e.get("summary", "")) or e.get("summary", "")})
         if len(itens) == maximo:
@@ -178,12 +177,36 @@ def img(url):
     return f'<p style="text-align: center"><img src="{html.escape(url)}" style="width: 80%; height: auto"/></p>'
 
 
-def credito(meta):
-    partes = [meta.get("veiculo", "")]
+NOMES = {"svt.se": "SVT", "ebc.com.br": "Agência Brasil", "bbc.co": "BBC", "dw.com": "DW",
+         "theregister.com": "The Register", "sciencedaily.com": "ScienceDaily",
+         "8sidor.se": "8 Sidor", "wikipedia.org": "Wikipedia"}
+
+
+def nome_fonte(n, fontes):
+    url = n.get("url") or ""
+    dominio = url.split("/")[2] if url.count("/") >= 2 else ""
+    for chave, nome in NOMES.items():
+        if chave in dominio:
+            return nome
+    return fontes.get(url, {}).get("veiculo", "")
+
+
+def credito(n, fontes):
+    meta = fontes.get(n.get("url"), {})
+    fonte = nome_fonte(n, fontes)
+    partes = ["Fonte: " + fonte if fonte else ""]
     if meta.get("autor"):
         partes.append("por " + meta["autor"])
+    if meta.get("publicado"):
+        partes.append("publicado em " + meta["publicado"])
     texto = " · ".join(p for p in partes if p)
-    return f'<p style="font-size: 0.8em"><i>{html.escape(texto)}</i></p>' if texto else ""
+    return f'<p style="font-size: 0.8em; text-indent: 0"><i>{html.escape(texto)}</i></p>' if texto else ""
+
+
+def fonte_curta(n, fontes):
+    fonte = nome_fonte(n, fontes)
+    return (f'<p style="font-size: 0.65em; text-align: left; text-indent: 0"><i>Fonte: {html.escape(fonte)}</i></p>'
+            if fonte else "")
 
 
 def bloco(n, fontes, ancora, secao=""):
@@ -192,7 +215,7 @@ def bloco(n, fontes, ancora, secao=""):
     h = ""
     if secao:
         h += f'<p{QUEBRA[:-1]}; font-size: 0.8em; border-bottom: 1px solid"><b>{secao.upper()}</b></p>'
-    h += f'<h3 id="{ancora}">{html.escape(n["titulo"])}</h3>' + credito(meta)
+    h += f'<h3 id="{ancora}">{html.escape(n["titulo"])}</h3>' + credito(n, fontes)
     h += img(meta.get("imagem"))
     h += "".join(f"<p>{html.escape(p)}</p>" for p in n["texto"].split("\n") if p.strip())
     if n.get("url") in fontes:  # so links que vieram do material
@@ -200,23 +223,47 @@ def bloco(n, fontes, ancora, secao=""):
     return h + VOLTAR
 
 
-def chamada(n, secao):
+def chamada(n, secao, fontes, foto=False):
     return (f'<p style="font-size: 0.7em; text-indent: 0">{html.escape(secao.upper())}</p>'
             f'<p style="text-align: left; text-indent: 0"><a href="#{n["ancora"]}"><b>{html.escape(n["titulo"])}</b></a></p>'
-            f'<p style="font-size: 0.8em; text-align: left; text-indent: 0">{html.escape(n.get("resumo", ""))}</p>')
+            + (img(fontes.get(n.get("url"), {}).get("imagem")) if foto else "")
+            + f'<p style="font-size: 0.8em; text-align: justify; text-indent: 0">{html.escape(n.get("resumo", ""))}</p>'
+            + fonte_curta(n, fontes))
 
 
-def colunas(itens):
-    """Tabela de duas colunas com fios, como numa pagina de jornal."""
+def tabela(celulas):
+    """Duas colunas separadas por fios, como numa pagina de jornal."""
     h = '<table style="width: 100%; border-collapse: collapse">'
-    for i in range(0, len(itens), 2):
+    for i in range(0, len(celulas), 2):
         h += "<tr>"
         for k, borda in ((i, "border-right: 1px solid; "), (i + 1, "")):
-            celula = chamada(*itens[k]) if k < len(itens) else ""
-            h += (f'<td style="{borda}border-top: 1px solid; width: 50%; '
-                  f'vertical-align: top; padding: 0.3em">{celula}</td>')
+            h += (f'<td style="{borda}border-top: 1px solid; width: 50%; vertical-align: top; padding: 0.3em">'
+                  f'{celulas[k] if k < len(celulas) else ""}</td>')
         h += "</tr>"
     return h + "</table>"
+
+
+def abertura(n):
+    """Comeco do texto da manchete, numa coluna."""
+    palavras = n["texto"].split()
+    if not palavras:
+        return ""
+    texto = html.escape(" ".join(palavras[:80])) + ("…" if len(palavras) > 80 else "")
+    return (f'<p style="font-size: 0.8em; text-align: justify; text-indent: 0">'
+            f'<span style="font-size: 2em"><b>{texto[:1]}</b></span>{texto[1:]}</p>'
+            f'<p style="font-size: 0.8em; text-align: right"><a href="#{n["ancora"]}">Continua →</a></p>')
+
+
+def lateral(sueco, comic):
+    """Coluna da direita da capa. Os marcadores TEMPO e CHARGE sao preenchidos no Kindle."""
+    estilo = 'style="text-align: center; text-indent: 0; font-size: 0.75em"'
+    h = "<!--TEMPO-->"
+    if sueco:
+        h += (f'<p {estilo}><b>Sueco fácil:</b><br/>{html.escape(sueco["titulo"])}<br/>'
+              f'<a href="#sueco">Leia mais</a></p><hr/>')
+    if comic:
+        h += f'<p {estilo}><a href="#tirinha">Tirinha</a></p>'
+    return h + "<!--CHARGE-->"
 
 
 def render(j, fontes, comic=None, semana=False):
@@ -231,12 +278,17 @@ def render(j, fontes, comic=None, semana=False):
         capa += '<p style="text-align: center"><b>EDIÇÃO DE FIM DE SEMANA · RESUMO DA SEMANA</b></p>'
     usadas = []
     if principal:
-        n = principal[0]
+        n, secao = principal
         usadas.append(n["ancora"])
-        capa += (f'<h2 style="text-align: center; font-size: 1.6em"><a href="#{n["ancora"]}">'
-                 f'{html.escape(n["titulo"])}</a></h2>')
-        capa += img(fontes.get(n.get("url"), {}).get("imagem"))
-        capa += f'<p style="text-indent: 0">{html.escape(n.get("resumo", ""))}</p>'
+        esquerda = (f'<p style="font-size: 0.7em; text-indent: 0">{html.escape(secao.upper())}</p>'
+                    f'<h2 style="text-align: left; font-size: 1.3em"><a href="#{n["ancora"]}">'
+                    f'{html.escape(n["titulo"].upper())}</a></h2>'
+                    f'<p style="text-indent: 0; font-size: 0.9em">{html.escape(n.get("resumo", ""))}</p>'
+                    + fonte_curta(n, fontes) + img(fontes.get(n.get("url"), {}).get("imagem")) + abertura(n))
+        capa += ('<table style="width: 100%; border-collapse: collapse"><tr>'
+                 f'<td style="width: 70%; vertical-align: top; border-right: 1px solid; padding-right: 0.4em">{esquerda}</td>'
+                 f'<td style="width: 30%; vertical-align: top; padding-left: 0.3em">{lateral(j.get("sueco"), comic)}</td>'
+                 '</tr></table>')
     destaques = []
     for url in list(j.get("destaques") or []) + [n.get("url") for n, _ in todas]:
         item = por_url.get(url)
@@ -244,10 +296,11 @@ def render(j, fontes, comic=None, semana=False):
             usadas.append(item[0]["ancora"])
             destaques.append(item)
     if destaques:
-        capa += colunas(destaques)
+        capa += tabela([chamada(n, s, fontes, foto=i < 2) for i, (n, s) in enumerate(destaques)])
     resto = [(n, s) for n, s in todas if n["ancora"] not in usadas]
     if resto:
-        capa += f'<p{QUEBRA[:-1]}; text-align: center"><b>MAIS NOTÍCIAS</b></p>' + colunas(resto)
+        capa += ('<h3 style="text-align: center; border-top: 3px double; border-bottom: 1px solid">'
+                 'MAIS NOTÍCIAS</h3>') + tabela([chamada(n, s, fontes) for n, s in resto])
     corpo = "".join(bloco(n, fontes, n["ancora"], s["nome"]) for s in secoes for n in s["noticias"])
     extras = []
     if j.get("historia"):
@@ -267,8 +320,10 @@ def render(j, fontes, comic=None, semana=False):
                   + img(comic["img"]) + f'<p><i>{html.escape(comic["alt"])}</i></p>'
                   + f'<p style="font-size: 0.8em">xkcd.com/{int(comic["num"])} · Randall Munroe · CC BY-NC 2.5</p>'
                   + VOLTAR)
-    if extras:
-        capa += '<p style="text-align: center">' + " · ".join(f'<a href="#{a}">{t}</a>' for a, t in extras) + "</p>"
+    indice = [(s["noticias"][0]["ancora"], s["nome"]) for s in secoes] + extras
+    if indice:
+        capa += ('<p style="text-align: center; font-size: 0.8em; border-top: 1px solid; border-bottom: 1px solid">'
+                 '<b>NESTA EDIÇÃO:</b> ' + " · ".join(f'<a href="#{a}">{html.escape(t)}</a>' for a, t in indice) + "</p>")
     return capa + "</div>" + corpo
 
 
@@ -309,7 +364,7 @@ def main():
         for h in historico:
             if h.get("semanal") or h["secao"] not in material["secoes"]:
                 continue
-            item = completar({k: h.get(k, "") for k in ("titulo", "url", "veiculo", "texto")})
+            item = completar({k: h.get(k, "") for k in ("titulo", "url", "veiculo", "texto", "publicado")})
             item["texto"] = item["texto"][:2500]
             item["data"] = h["data"]
             material["secoes"][h["secao"]].append(item)
@@ -329,7 +384,8 @@ def main():
             if n.get("url") in fontes:
                 historico.append({"data": f"{agora:%Y-%m-%d}", "secao": secao["nome"], "titulo": n["titulo"],
                                   "url": n["url"], "texto": n["texto"], "semanal": semana,
-                                  "veiculo": fontes[n["url"]].get("veiculo", "")})
+                                  "veiculo": fontes[n["url"]].get("veiculo", ""),
+                                  "publicado": fontes[n["url"]].get("publicado", "")})
     publicar(render(j, fontes, tirinha(), semana), agora, historico)
     print("Jornal pronto.")
 
