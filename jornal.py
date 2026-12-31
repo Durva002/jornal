@@ -133,24 +133,50 @@ def tirinha(hoje, mostradas):
         return None
 
 
-def gemini(prompt, tentativas=3):
+# formato exigido de cada resposta (JSON Schema)
+def objeto(**campos):
+    return {"type": "object", "properties": campos, "required": list(campos)}
+
+
+def lista_de(itens):
+    return {"type": "array", "items": itens}
+
+
+TEXTO = {"type": "string"}
+usar_esquema = True
+
+
+def gemini(prompt, esquema, tentativas=3):
+    global usar_esquema
     erro = None
     for modelo in MODELOS:
-        for tentativa in range(tentativas):
+        tentativa = 0
+        while tentativa < tentativas:
+            com_esquema = usar_esquema
+            formato = ({"responseFormat": {"text": {"mimeType": "APPLICATION_JSON", "schema": esquema}}}
+                       if com_esquema else {"responseMimeType": "application/json"})
             try:
                 r = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
                     headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-                    json={"contents": [{"parts": [{"text": prompt}]}],
-                          "generationConfig": {"responseMimeType": "application/json"}},
+                    json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": formato},
                     timeout=300)
+                if r.status_code == 400 and com_esquema:
+                    # a API recusou o formato: segue no modo antigo, sem contar como tentativa
+                    print(f"AVISO: formato exigido recusado, usando o modo antigo: {r.text[:300]}")
+                    usar_esquema = False
+                    continue
                 r.raise_for_status()
                 partes = r.json()["candidates"][0]["content"]["parts"]
                 return json.loads("".join(p.get("text", "") for p in partes))
             except Exception as e:
                 erro = e
-                print(f"AVISO: {modelo} tentativa {tentativa + 1}: {e}")
-                time.sleep(30)
+                tentativa += 1
+                print(f"AVISO: {modelo} tentativa {tentativa}: {e}")
+                if tentativa < tentativas:
+                    # servico sobrecarregado (503) ou limite (429): espera 2 e depois 5 minutos
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    time.sleep((120 if tentativa == 1 else 300) if status in (429, 503) else 30)
     raise SystemExit(f"Gemini falhou: {erro}")
 
 
@@ -192,12 +218,12 @@ Escolha as noticias mais importantes de cada secao, da mais para a menos importa
 - Nao escolha duas noticias do mesmo assunto.
 - Evite assuntos de "ja_publicado", a nao ser que haja um fato novo relevante.
 - Em Esporte priorize futebol e Olimpiadas.
-Responda em JSON, so com os "id": {{"escolhas":{{"nome da secao":["id"]}}}}
+Responda em JSON, so com os "id" escolhidos, de todas as secoes juntas: {{"escolhas":["id"]}}
 TITULOS:
-{json.dumps({"ja_publicado": ja_publicado, "secoes": lista}, ensure_ascii=False)}""", tentativas=2)
+{json.dumps({"ja_publicado": ja_publicado, "secoes": lista}, ensure_ascii=False)}""",
+                   objeto(escolhas=lista_de(TEXTO)), tentativas=2)
         ids = r.get("escolhas") if isinstance(r, dict) else None
-        ids = [i for v in ids.values() if isinstance(v, list) for i in v] if isinstance(ids, dict) else []
-        for ident in ids:
+        for ident in ids if isinstance(ids, list) else []:
             secao, item = por_id.get(str(ident), (None, None))
             if item and len(escolhas[secao]) < quantos[secao] and all(item["url"] != e["url"] for e in escolhas[secao]):
                 escolhas[secao].append(item)
@@ -241,6 +267,17 @@ Responda em JSON:
  "sueco":{{"titulo":"","texto":"","palavras":[["sueco","portugues"]]}}}}
 MATERIAL:
 {json.dumps(material, ensure_ascii=False)}"""
+
+
+def esquema_jornal(material):
+    noticia = objeto(titulo=TEXTO, resumo=TEXTO, texto=TEXTO, id=TEXTO)
+    campos = {"manchete": TEXTO, "destaques": lista_de(TEXTO),
+              "secoes": lista_de(objeto(nome={"type": "string", "enum": list(SECOES)}, noticias=lista_de(noticia)))}
+    if material["historia"]:
+        campos["historia"] = objeto(titulo=TEXTO, texto=TEXTO, id=TEXTO)
+    if material["sueco_base"]:
+        campos["sueco"] = objeto(titulo=TEXTO, texto=TEXTO, palavras=lista_de(lista_de(TEXTO)))
+    return objeto(**campos)
 
 
 def numerar(material):
@@ -330,7 +367,9 @@ idioma (cada texto tem o seu "idioma"; nomes proprios e termos tecnicos consagra
 - Sem erros, devolva a lista vazia.
 Responda em JSON: {{"correcoes":[{{"id":"","campo":"titulo|resumo|texto","de":"","para":""}}]}}
 TEXTOS:
-{json.dumps(material, ensure_ascii=False)}""", tentativas=2)
+{json.dumps(material, ensure_ascii=False)}""",
+                   objeto(correcoes=lista_de(objeto(id=TEXTO, campo={"type": "string", "enum": list(campos)},
+                                                    de=TEXTO, para=TEXTO))), tentativas=2)
     except SystemExit as e:
         print(f"AVISO: jornal sem revisao: {e}")
         return
@@ -541,6 +580,23 @@ def render(j, fontes, comic=None, semana=False):
     return capa + "</div>" + corpo
 
 
+def edicao_anterior(titulo):
+    """A ultima edicao publicada antes de hoje, para o Kindle baixar caso tenha perdido."""
+    base = os.environ.get("SITE_URL", "").rstrip("/")
+    if not base:
+        return ""
+    try:
+        r = requests.get(f"{base}/feed.xml?t={int(time.time())}", headers=UA, timeout=30)
+        if r.status_code == 404:
+            return ""  # primeira vez
+        r.raise_for_status()
+        itens = re.findall(r"<item>.*?</item>", r.content.decode("utf-8"), re.S)
+        return next((i for i in itens if f">{titulo}</guid>" not in i), "")
+    except Exception as e:
+        print(f"AVISO: edicao anterior nao incluida: {e}")
+        return ""
+
+
 def publicar(corpo, agora, historico, tirinhas):
     titulo = f"Jornal {agora:%Y-%m-%d}"
     corpo = corpo.replace("]]>", "]]&gt;")
@@ -552,7 +608,7 @@ def publicar(corpo, agora, historico, tirinhas):
 <pubDate>{format_datetime(agora)}</pubDate>
 <description><![CDATA[{corpo}]]></description>
 <content:encoded><![CDATA[{corpo}]]></content:encoded>
-</item></channel></rss>"""
+</item>{edicao_anterior(titulo)}</channel></rss>"""
     os.makedirs("site", exist_ok=True)
     with open("site/historico.json", "w", encoding="utf-8") as f:
         json.dump(historico, f, ensure_ascii=False)
@@ -599,7 +655,7 @@ def main():
     fontes.update({i["url"]: {"veiculo": "Wikipedia", "url": i["url"]} for i in material["historia"]})
     enviado, por_id = numerar(material)
     for _ in range(2):
-        j = validar(gemini(montar_prompt(enviado, semana)), por_id)
+        j = validar(gemini(montar_prompt(enviado, semana), esquema_jornal(enviado)), por_id)
         if j["secoes"]:
             break
     else:
